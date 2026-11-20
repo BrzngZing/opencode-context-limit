@@ -20,7 +20,13 @@ Per-session context limit and compaction-threshold control for [OpenCode](https:
 
 ### Installation
 
-Clone into the OpenCode plugins directory:
+Install as a package (requires access to the private repository):
+
+```bash
+opencode plugin add git+ssh://git@github.com/BrzngZing/opencode-context-limit.git
+```
+
+Or clone it manually into the OpenCode plugins directory:
 
 ```bash
 git clone git@github.com:BrzngZing/opencode-context-limit.git \
@@ -66,9 +72,11 @@ Values accept `64000`, `64k`, `0.5m`, `6.4万`. The lower bound is 16k (or half 
 
 ```
 opencode-context-limit/
-├── package.json            plugin metadata
+├── .editorconfig           shared formatting rules
+├── package.json            plugin metadata and part exports
 ├── server.ts               server: event loop, compaction trigger, /context-limit
 ├── gui-experimental.cjs    desktop: composer pill + palette command
+├── CHANGELOG.md
 ├── LICENSE
 └── README.md
 ```
@@ -91,7 +99,13 @@ MIT © BrzngZing
 
 ### 安装
 
-克隆到 OpenCode 插件目录：
+以插件包方式安装（需要私有仓库的访问权限）：
+
+```bash
+opencode plugin add git+ssh://git@github.com/BrzngZing/opencode-context-limit.git
+```
+
+或手动克隆到 OpenCode 插件目录：
 
 ```bash
 git clone git@github.com:BrzngZing/opencode-context-limit.git \
@@ -137,9 +151,11 @@ OpenCode 会自动发现该目录下的插件。如果插件放在别处，请�
 
 ```
 opencode-context-limit/
-├── package.json            插件元数据
+├── .editorconfig           统一的格式规则
+├── package.json            插件元数据与各部分导出
 ├── server.ts               服务端：事件监听、压缩触发、/context-limit 命令
 ├── gui-experimental.cjs    桌面端：输入栏胶囊 + 调色板命令
+├── CHANGELOG.md
 ├── LICENSE
 └── README.md
 ```

@@ -1,38 +1,59 @@
-// OpenCode Desktop GUI part for the context-limit plugin.
-// This is intentionally plain CommonJS: the desktop app evaluates the
+// OpenCode Desktop GUI part for the OpenCode Context Limit plugin.
+//
+// This file is intentionally plain CommonJS: the desktop app evaluates the
 // `./gui-experimental` bundle with `Function("require", "module", "exports", code)`,
-// so no bundler is required for a JSX-free composer pill.
+// so a JSX-free pill does not need a bundler.
 const { Plugin, ComposerPill, Command } = require("@opencode/plugin/gui")
 
+/** Kept in sync with the server part. */
 const META_KEY = "context-limit"
+const MIN_TOKENS = 16_000
+const PRESETS = [32_000, 64_000, 128_000, 200_000]
 
 function formatTokens(value) {
-  const n = Number(value)
-  if (!Number.isFinite(n)) return "?"
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(n % 1_000 === 0 ? 0 : 1)}k`
-  return String(Math.round(n))
+  const number = Number(value)
+  if (!Number.isFinite(number)) return "?"
+  if (number >= 1_000_000) return `${(number / 1_000_000).toFixed(number % 1_000_000 === 0 ? 0 : 1)}M`
+  if (number >= 1_000) return `${(number / 1_000).toFixed(number % 1_000 === 0 ? 0 : 1)}k`
+  return String(Math.round(number))
 }
 
 function readLimit(info) {
   const raw = info && info.metadata ? info.metadata[META_KEY] : undefined
   if (typeof raw === "number" && Number.isFinite(raw)) return raw
-  if (raw && typeof raw === "object" && typeof raw.tokens === "number" && Number.isFinite(raw.tokens)) return raw.tokens
+  if (raw && typeof raw === "object" && typeof raw.tokens === "number" && Number.isFinite(raw.tokens)) {
+    return raw.tokens
+  }
   return undefined
 }
 
+/** Returns `null` for auto, `undefined` when the text is not a number. */
 function parseLimit(text) {
-  const raw = String(text == null ? "" : text).trim().toLowerCase().replace(/[_,\s]/g, "")
+  const raw = String(text == null ? "" : text)
+    .trim()
+    .toLowerCase()
+    .replace(/[_,\s]/g, "")
   if (!raw) return undefined
   if (raw === "auto" || raw === "default" || raw === "off" || raw === "reset") return null
+
   const match = /^([0-9]*\.?[0-9]+)(k|m|万)?$/.exec(raw)
   if (!match) return undefined
   const value = Number(match[1])
   if (!Number.isFinite(value) || value <= 0) return undefined
+
   if (match[2] === "k") return Math.round(value * 1_000)
   if (match[2] === "m") return Math.round(value * 1_000_000)
   if (match[2] === "万") return Math.round(value * 10_000)
   return Math.round(value)
+}
+
+/** Mirrors the server clamp so the stored value is always the enforced value. */
+function clampLimit(value, window) {
+  const size = typeof window === "number" && Number.isFinite(window) && window > 0 ? window : undefined
+  const floor = size && size < MIN_TOKENS ? Math.max(1_000, Math.floor(size / 2)) : MIN_TOKENS
+  let next = Math.max(floor, value)
+  if (size) next = Math.min(next, size)
+  return Math.round(next)
 }
 
 function modelWindow(data, session, ref) {
@@ -42,10 +63,23 @@ function modelWindow(data, session, ref) {
     const model = models.find(
       (item) => item.providerID === ref.providerID && (item.id === ref.id || item.modelID === ref.id),
     )
-    return model && model.limit ? model.limit.context : undefined
+    const window = model && model.limit ? model.limit.context : undefined
+    return typeof window === "number" && Number.isFinite(window) && window > 0 ? window : undefined
   } catch {
     return undefined
   }
+}
+
+function usedTokens(tokens) {
+  if (!tokens) return 0
+  const cache = tokens.cache || {}
+  return (
+    (tokens.input || 0) +
+    (tokens.output || 0) +
+    (tokens.reasoning || 0) +
+    (cache.read || 0) +
+    (cache.write || 0)
+  )
 }
 
 function currentUsed(data, session, info) {
@@ -57,26 +91,18 @@ function currentUsed(data, session, info) {
     const end = boundaryIndex === -1 ? messages.length : boundaryIndex
 
     let compactionIndex = -1
-    for (let i = end - 1; i >= 0; i--) {
-      const message = messages[i]
+    for (let index = end - 1; index >= 0; index--) {
+      const message = messages[index]
       if (message && message.type === "compaction" && message.status === "completed") {
-        compactionIndex = i
+        compactionIndex = index
         break
       }
     }
 
-    for (let i = end - 1; i > compactionIndex; i--) {
-      const message = messages[i]
+    for (let index = end - 1; index > compactionIndex; index--) {
+      const message = messages[index]
       if (message && message.type === "assistant" && message.tokens) {
-        const tokens = message.tokens
-        const cache = tokens.cache || {}
-        return (
-          (tokens.input || 0) +
-          (tokens.output || 0) +
-          (tokens.reasoning || 0) +
-          (cache.read || 0) +
-          (cache.write || 0)
-        )
+        return usedTokens(message.tokens)
       }
     }
   } catch {
@@ -101,7 +127,7 @@ const zh = {
   "pill.custom": "自定义…",
   "pill.default": "模型默认（自动）",
   "pill.compactNow": "立即压缩",
-  "group": "上下文",
+  group: "上下文",
   "prompt.title": "上下文上限",
   "prompt.desc": "当上下文达到该 token 数后，会在步骤结束时触发会话压缩。可填 64000、64k 或 auto。",
   "prompt.placeholder": "64000",
@@ -124,7 +150,8 @@ module.exports = Plugin.define({
       "pill.compactNow": "Compact now",
       group: "Context",
       "prompt.title": "Context limit",
-      "prompt.desc": "Compaction is requested after a step when the context reaches this many tokens. Use 64000, 64k, or auto.",
+      "prompt.desc":
+        "Compaction is requested after a step when the context reaches this many tokens. Use 64000, 64k, or auto.",
       "prompt.placeholder": "64000",
       "toast.cleared": "Context limit cleared",
       "toast.setPrefix": "Context limit: ",
@@ -139,9 +166,17 @@ module.exports = Plugin.define({
   setup(ctx) {
     async function apply(session, tokens) {
       try {
-        await writeLimit(session.server.client, session, tokens)
-        if (tokens == null) ctx.toast.show({ variant: "success", title: ctx.t("toast.cleared") })
-        else ctx.toast.show({ variant: "success", title: ctx.t("toast.set", { value: formatTokens(tokens) }) })
+        const data = session.server && session.server.data
+        const info = data && data.session.get(session.id)
+        const window = modelWindow(data, session, info && info.model)
+        const effective = tokens == null ? null : clampLimit(tokens, window)
+
+        await writeLimit(session.server.client, session, effective)
+        if (effective == null) {
+          ctx.toast.show({ variant: "success", title: ctx.t("toast.cleared") })
+        } else {
+          ctx.toast.show({ variant: "success", title: ctx.t("toast.setPrefix") + formatTokens(effective) })
+        }
       } catch (error) {
         ctx.toast.show({
           variant: "error",
@@ -159,6 +194,7 @@ module.exports = Plugin.define({
         value: current == null ? "" : String(current),
       })
       if (value == null) return
+
       const parsed = parseLimit(value)
       if (parsed === undefined) {
         ctx.toast.show({ variant: "error", title: ctx.t("toast.invalid"), description: value })
@@ -191,24 +227,35 @@ module.exports = Plugin.define({
         if (!info) return undefined
 
         const limit = readLimit(info)
+        const window = modelWindow(data, session, info.model)
+        const effective = limit == null ? undefined : clampLimit(limit, window)
         const used = currentUsed(data, session, info)
-        const win = modelWindow(data, session, info.model)
-        const effective = limit == null ? undefined : win ? Math.min(limit, win) : limit
         const usedLabel = formatTokens(used)
         const prefix = ctx.t("pill.prefix")
+
         const label =
-          limit == null
+          effective == null
             ? `${prefix} ${usedLabel}/${ctx.t("pill.autoWord")}`
             : `${prefix} ${usedLabel}/${formatTokens(effective)}`
-        const tone = effective && used >= effective * 0.9 ? "warning" : undefined
+        const tone =
+          effective == null
+            ? undefined
+            : used >= effective
+              ? "danger"
+              : used >= effective * 0.9
+                ? "warning"
+                : undefined
 
-        const candidates = [32_000, 64_000, 128_000, 200_000]
-        if (win) candidates.push(Math.round(win * 0.5), Math.round(win * 0.75))
+        const candidates = PRESETS.slice()
+        if (window) candidates.push(Math.round(window * 0.5), Math.round(window * 0.75))
+
         const seen = new Set()
         const rows = []
-        for (const value of candidates) {
-          if (!value || seen.has(value)) continue
-          if (win && value >= win) continue
+        for (const candidate of candidates) {
+          if (!candidate) continue
+          if (window && candidate > window) continue
+          const value = clampLimit(candidate, window)
+          if (seen.has(value)) continue
           seen.add(value)
           rows.push({
             id: `set-${value}`,
@@ -221,8 +268,8 @@ module.exports = Plugin.define({
         rows.push({
           id: "custom",
           label: ctx.t("pill.custom"),
-          detail: limit == null ? "auto" : String(limit),
-          run: () => void ask(session, limit),
+          detail: effective == null ? "auto" : `${effective.toLocaleString("en-US")} tokens`,
+          run: () => void ask(session, effective),
         })
         rows.push({
           id: "default",
@@ -252,6 +299,7 @@ module.exports = Plugin.define({
       run: (input) => {
         const session = ctx.sessions.current()
         if (!session) return
+
         const argument = input == null ? "" : String(input).trim()
         if (argument) {
           const parsed = parseLimit(argument)
@@ -262,9 +310,12 @@ module.exports = Plugin.define({
           void apply(session, parsed)
           return
         }
+
         const data = session.server && session.server.data
         const info = data && data.session.get(session.id)
-        void ask(session, readLimit(info))
+        const window = modelWindow(data, session, info && info.model)
+        const current = readLimit(info)
+        void ask(session, current == null ? undefined : clampLimit(current, window))
       },
     }))
   },
