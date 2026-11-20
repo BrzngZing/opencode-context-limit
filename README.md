@@ -1,0 +1,149 @@
+# OpenCode Context Limit
+
+[中文说明](#中文说明) · [English](#english)
+
+Per-session context limit and compaction-threshold control for [OpenCode](https://opencode.ai).
+
+在 OpenCode 中按会话设置「上下文上限」，即触发会话压缩（compaction）的 token 阈值。
+
+---
+
+## English
+
+### Features
+
+- **Per-session limit** — the value is stored in `session.metadata["context-limit"]`, so it follows one session only and is shared by the server, the desktop UI and the slash command.
+- **Composer pill** — the session bar shows `Context 42k/64k`, or `Context 42k/auto` when no override is set. Click it to pick a preset, enter a custom value, or compact immediately.
+- **Slash command** — `/context-limit 64k`, `/context-limit auto`, `/context-limit` to inspect, `/context-limit debug` for diagnostics.
+- **Same accounting as the desktop context ring** — triggers on `input + output + reasoning + cache.read + cache.write` from the latest provider-reported step.
+- **Duplicate-safe** — at most one compaction request per assistant step and per execution; stale usage after a compaction cannot retrigger.
+
+### Installation
+
+Clone into the OpenCode plugins directory:
+
+```bash
+git clone git@github.com:BrzngZing/opencode-context-limit.git \
+  ~/.config/opencode/plugins/opencode-context-limit
+```
+
+On Windows the default location is `%USERPROFILE%\.config\opencode\plugins\opencode-context-limit`.
+
+OpenCode auto-discovers plugins in that folder. If you keep plugins elsewhere, add the path to `plugins` in `opencode.json`:
+
+```json
+{
+  "plugins": ["./plugins/opencode-context-limit"]
+}
+```
+
+The server part and the slash command load immediately. The desktop pill appears after reloading the plugin or restarting OpenCode Desktop (**Settings → Extensions → Plugins → Reload**).
+
+### Usage
+
+| Action | Command |
+| --- | --- |
+| Set a fixed limit | `/context-limit 200k`, `/context-limit 64000` |
+| Restore the model default | `/context-limit auto` |
+| Inspect the current value | `/context-limit` |
+| Diagnostics | `/context-limit debug` |
+
+Values accept `64000`, `64k`, `0.5m`, `6.4万`. The lower bound is 16k (or half the model window for small models); values above the model's `limit.context` are clamped.
+
+### How it works
+
+- The limit lives in `session.metadata["context-limit"] = { tokens }`. The GUI and the server read and write the same field, so every client stays in sync.
+- The plugin listens for `session.step.ended` / `session.step.failed` and compares the step's reported usage with the limit. Once usage reaches the limit, it calls `session.compact` at the next safe boundary.
+- Changing the limit re-evaluates immediately: if the current context already exceeds the new value, a compaction is requested right away.
+- Compaction itself is performed by OpenCode; `compaction.keep.tokens` (about 15k by default) is preserved as recent context.
+
+### Notes
+
+- If the limit is close to or above the model window, OpenCode's built-in auto-compaction may fire first. This plugin does not suppress it.
+- A compaction resets context usage, so a very small limit (for example 32k) will compact frequently by design.
+
+### Files
+
+```
+opencode-context-limit/
+├── package.json            plugin metadata
+├── server.ts               server: event loop, compaction trigger, /context-limit
+├── gui-experimental.cjs    desktop: composer pill + palette command
+├── LICENSE
+└── README.md
+```
+
+### License
+
+MIT © BrzngZing
+
+---
+
+## 中文说明
+
+### 功能
+
+- **按会话生效** — 上限保存在 `session.metadata["context-limit"]`，只影响当前会话，服务端、桌面 UI 和斜杠命令共享同一份状态。
+- **输入栏胶囊** — 会话栏显示 `上下文 42k/64k`；未设置时显示 `上下文 42k/自动`。点击可选择预设值、输入自定义值或立即压缩。
+- **斜杠命令** — `/context-limit 64k` 设置、`/context-limit auto` 恢复自动、`/context-limit` 查看、`/context-limit debug` 诊断。
+- **与桌面端上下文环一致** — 使用最新一步 provider 上报的 `input + output + reasoning + cache.read + cache.write` 计算用量。
+- **不会重复压缩** — 每个 assistant 步骤、每次执行最多请求一次压缩；压缩后的旧用量不会再次触发。
+
+### 安装
+
+克隆到 OpenCode 插件目录：
+
+```bash
+git clone git@github.com:BrzngZing/opencode-context-limit.git \
+  ~/.config/opencode/plugins/opencode-context-limit
+```
+
+Windows 默认为 `%USERPROFILE%\.config\opencode\plugins\opencode-context-limit`。
+
+OpenCode 会自动发现该目录下的插件。如果插件放在别处，请在 `opencode.json` 的 `plugins` 中加入路径：
+
+```json
+{
+  "plugins": ["./plugins/opencode-context-limit"]
+}
+```
+
+服务端逻辑和斜杠命令立即生效；桌面端胶囊需要重载插件或重启 OpenCode Desktop（**设置 → 扩展 → 插件 → Reload**）。
+
+### 使用
+
+| 操作 | 命令 |
+| --- | --- |
+| 设置固定上限 | `/context-limit 200k`、`/context-limit 64000` |
+| 恢复模型默认 | `/context-limit auto` |
+| 查看当前值 | `/context-limit` |
+| 诊断信息 | `/context-limit debug` |
+
+数值支持 `64000`、`64k`、`0.5m`、`6.4万`。下限为 16k（小窗口模型取窗口一半），超过模型 `limit.context` 的值会被截断。
+
+### 工作方式
+
+- 上限保存在 `session.metadata["context-limit"] = { tokens }`，GUI 与服务端读写同一字段，因此所有客户端保持一致。
+- 插件监听 `session.step.ended` / `session.step.failed`，比较该步骤的用量与上限；达到上限后会在下一个安全点调用 `session.compact`。
+- 修改上限会立即重新评估：若当前上下文已超过新值，会马上请求压缩。
+- 压缩由 OpenCode 执行，默认保留约 15k（`compaction.keep.tokens`）的最近对话。
+
+### 注意
+
+- 当上限接近或超过模型窗口时，OpenCode 自带的自动压缩可能先触发，本插件不会阻止它。
+- 压缩会重置上下文用量，因此设置很小的值（例如 32k）会按设计频繁压缩。
+
+### 文件
+
+```
+opencode-context-limit/
+├── package.json            插件元数据
+├── server.ts               服务端：事件监听、压缩触发、/context-limit 命令
+├── gui-experimental.cjs    桌面端：输入栏胶囊 + 调色板命令
+├── LICENSE
+└── README.md
+```
+
+### 许可证
+
+MIT © BrzngZing

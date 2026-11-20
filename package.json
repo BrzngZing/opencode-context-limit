@@ -1,0 +1,26 @@
+{
+  "name": "opencode-context-limit",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Per-session context limit and compaction threshold control for OpenCode.",
+  "license": "MIT",
+  "author": "BrzngZing",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "context",
+    "compaction",
+    "tokens"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/BrzngZing/opencode-context-limit.git"
+  },
+  "homepage": "https://github.com/BrzngZing/opencode-context-limit#readme",
+  "files": [
+    "server.ts",
+    "gui-experimental.cjs",
+    "README.md",
+    "LICENSE"
+  ]
+}
