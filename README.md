@@ -27,16 +27,22 @@ Per-session context limit and compaction-threshold control for [OpenCode](https:
 
 ### Installation
 
-Install as a package (requires access to the private repository):
+Install with the OpenCode CLI:
 
 ```bash
-opencode plugin add git+ssh://git@github.com/BrzngZing/opencode-context-limit.git
+opencode plugin add github:BrzngZing/opencode-context-limit
+```
+
+To follow the `main` branch and receive updates automatically:
+
+```bash
+opencode plugin add github:BrzngZing/opencode-context-limit#main
 ```
 
 Or clone it manually into the OpenCode plugins directory:
 
 ```bash
-git clone git@github.com:BrzngZing/opencode-context-limit.git \
+git clone https://github.com/BrzngZing/opencode-context-limit.git \
   ~/.config/opencode/plugins/opencode-context-limit
 ```
 
@@ -124,16 +130,22 @@ MIT © BrzngZing
 
 ### 安装
 
-以插件包方式安装（需要私有仓库的访问权限）：
+使用 OpenCode CLI 安装：
 
 ```bash
-opencode plugin add git+ssh://git@github.com/BrzngZing/opencode-context-limit.git
+opencode plugin add github:BrzngZing/opencode-context-limit
+```
+
+如需跟随 `main` 分支自动更新：
+
+```bash
+opencode plugin add github:BrzngZing/opencode-context-limit#main
 ```
 
 或手动克隆到 OpenCode 插件目录：
 
 ```bash
-git clone git@github.com:BrzngZing/opencode-context-limit.git \
+git clone https://github.com/BrzngZing/opencode-context-limit.git \
   ~/.config/opencode/plugins/opencode-context-limit
 ```
 

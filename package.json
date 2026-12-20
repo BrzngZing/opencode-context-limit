@@ -22,7 +22,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/BrzngZing/opencode-context-limit.git"
+    "url": "git+https://github.com/BrzngZing/opencode-context-limit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/BrzngZing/opencode-context-limit/issues"
   },
   "homepage": "https://github.com/BrzngZing/opencode-context-limit#readme",
   "files": [
