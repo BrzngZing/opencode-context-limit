@@ -1,0 +1,21 @@
+{
+  "pill.prefix": "Context",
+  "pill.autoWord": "auto",
+  "pill.label": "Context limit (compaction trigger)",
+  "pill.current": "Current",
+  "pill.custom": "Custom…",
+  "pill.default": "Model default (auto)",
+  "pill.compactNow": "Compact now",
+  "group": "Context",
+  "command.description": "Set the context limit of the current session, or open the preset picker when no value is given.",
+  "prompt.title": "Context limit",
+  "prompt.body": "Compaction is requested after a step when the context reaches this many tokens. Use 64000, 64k, or auto.",
+  "prompt.placeholder": "64000",
+  "toast.cleared": "Context limit cleared",
+  "toast.setPrefix": "Context limit: ",
+  "toast.failed": "Could not update the context limit",
+  "toast.invalid": "Invalid value",
+  "toast.compact": "Compaction requested",
+  "toast.compactFailed": "Compaction request failed",
+  "toast.noSession": "No active session"
+}

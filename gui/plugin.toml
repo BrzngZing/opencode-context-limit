@@ -1,0 +1,13 @@
+id = "opencode-context-limit"
+name = "OpenCode Context Limit"
+version = "1.1.0"
+contract = "1.22"
+entry = "init.js"
+description = "Per-session context limit and compaction threshold control."
+authors = ["BrzngZing"]
+license = "MIT"
+homepage = "https://github.com/BrzngZing/opencode-context-limit"
+
+# Patching session metadata and requesting compaction are mutating server
+# requests, which third-party plugins must declare.
+capabilities = ["server-write"]

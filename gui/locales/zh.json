@@ -1,0 +1,21 @@
+{
+  "pill.prefix": "上下文",
+  "pill.autoWord": "自动",
+  "pill.label": "上下文上限（触发压缩的大小）",
+  "pill.current": "当前",
+  "pill.custom": "自定义…",
+  "pill.default": "模型默认（自动）",
+  "pill.compactNow": "立即压缩",
+  "group": "上下文",
+  "command.description": "设置当前会话的上下文上限；不带参数时打开预设选择。",
+  "prompt.title": "上下文上限",
+  "prompt.body": "当上下文达到该 token 数后，会在步骤结束时触发会话压缩。可填 64000、64k 或 auto。",
+  "prompt.placeholder": "64000",
+  "toast.cleared": "已恢复模型默认",
+  "toast.setPrefix": "上下文上限：",
+  "toast.failed": "无法修改上下文上限",
+  "toast.invalid": "无效的数值",
+  "toast.compact": "已请求压缩",
+  "toast.compactFailed": "压缩请求失败",
+  "toast.noSession": "当前没有活动会话"
+}
