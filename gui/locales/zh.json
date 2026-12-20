@@ -1,6 +1,8 @@
 {
   "pill.prefix": "上下文",
   "pill.autoWord": "自动",
+  "pill.unknown": "…",
+  "pill.compacting": "压缩中…",
   "pill.label": "上下文上限（触发压缩的大小）",
   "pill.current": "当前",
   "pill.custom": "自定义…",

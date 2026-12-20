@@ -1,7 +1,7 @@
 id = "opencode-context-limit"
 name = "OpenCode Context Limit"
-version = "1.1.0"
-contract = "1.22"
+version = "1.1.1"
+contract = "1.14"
 entry = "init.js"
 description = "Per-session context limit and compaction threshold control."
 authors = ["BrzngZing"]

@@ -1,6 +1,8 @@
 {
   "pill.prefix": "Context",
   "pill.autoWord": "auto",
+  "pill.unknown": "…",
+  "pill.compacting": "Compacting…",
   "pill.label": "Context limit (compaction trigger)",
   "pill.current": "Current",
   "pill.custom": "Custom…",

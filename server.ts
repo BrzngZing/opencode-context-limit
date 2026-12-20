@@ -26,8 +26,10 @@ const MODEL_CACHE_MS = 5 * 60_000
 const MIN_TOKENS = 16_000
 const RETRIGGER_MS = 60_000
 const PENDING_TIMEOUT_MS = 120_000
-const POLL_MS = 15_000
+const POLL_MS = 60_000
 const EVENT_RETRY_MS = 5_000
+/** Consecutive failed compactions after which automatic retries pause until the next turn or a limit change. */
+const MAX_COMPACT_FAILURES = 3
 
 type TokenUsage = {
   input?: number
@@ -57,13 +59,16 @@ type SessionInfo = {
   metadata?: Record<string, unknown>
   model?: SessionModelRef
   revert?: { messageID?: string }
+  time?: { busy?: number; idle?: number; updated?: number; created?: number }
 }
 
 type MessageInfo = {
   id: string
   type?: string
   status?: string
+  reason?: string
   tokens?: TokenUsage
+  time?: { created?: number }
 }
 
 type SessionSummary = SessionInfo
@@ -195,10 +200,16 @@ export default Plugin.define({
     const checking = new Set<string>()
     /** sessionIDs that asked for another check while one was running */
     const requeue = new Set<string>()
+    /** sessionID -> consecutive failed compaction attempts */
+    const failures = new Map<string, number>()
+    /** sessionID -> fingerprint of the last polled session state (poll fallback only) */
+    const scanned = new Map<string, string>()
 
     let models: unknown[] = []
     let modelsAt = 0
     let polling = false
+    /** True once the event stream delivered something since it was (re)opened. */
+    let eventsHealthy = false
 
     function clearPending(sessionID: string) {
       pending.delete(sessionID)
@@ -208,6 +219,83 @@ export default Plugin.define({
     function resetExecution(sessionID: string) {
       compacted.delete(sessionID)
       compactedStep.delete(sessionID)
+    }
+
+    function recordFailure(sessionID: string, at = Date.now()) {
+      failures.set(sessionID, (failures.get(sessionID) ?? 0) + 1)
+      lastCompactAt.set(sessionID, at)
+      resetExecution(sessionID)
+    }
+
+    function pruneSession(sessionID: string) {
+      limits.delete(sessionID)
+      lastStep.delete(sessionID)
+      clearPending(sessionID)
+      resetExecution(sessionID)
+      lastCompactAt.delete(sessionID)
+      failures.delete(sessionID)
+      scanned.delete(sessionID)
+      requeue.delete(sessionID)
+    }
+
+    /**
+     * Called when a compaction request has been pending longer than
+     * PENDING_TIMEOUT_MS. `ctx.session.compact()` only queues the request; it
+     * runs at the next step boundary. Long tool calls and slow models can
+     * legitimately take far longer than the timeout, so check the server state
+     * before deciding the completion event was lost. Returns true while the
+     * request should still be considered in flight.
+     */
+    async function pendingExpired(sessionID: string): Promise<boolean> {
+      const startedAt = pendingAt.get(sessionID) ?? 0
+      if (Date.now() - startedAt < PENDING_TIMEOUT_MS) return false
+
+      try {
+        const info = unwrap<SessionInfo>(await ctx.session.get({ sessionID }))
+        const time = info?.time
+        const busy =
+          time && typeof time.busy === "number" && (typeof time.idle !== "number" || time.busy > time.idle)
+        if (busy) {
+          // The step is still running; the queued compaction runs at its boundary.
+          pendingAt.set(sessionID, Date.now())
+          return true
+        }
+
+        const messages = unwrap<MessageInfo[]>(await ctx.session.context({ sessionID }))
+        if (Array.isArray(messages)) {
+          for (let index = messages.length - 1; index >= 0; index--) {
+            const message = messages[index]
+            if (message?.type !== "compaction") continue
+            const created = message.time?.created ?? 0
+            if (message.status === "running") {
+              pendingAt.set(sessionID, Date.now())
+              return true
+            }
+            if (created >= startedAt) {
+              // A compaction admitted by this request has already finished.
+              clearPending(sessionID)
+              lastStep.delete(sessionID)
+              scanned.delete(sessionID)
+              if (message.status === "failed") recordFailure(sessionID)
+              else failures.delete(sessionID)
+              return false
+            }
+          }
+        }
+      } catch (error) {
+        logError(`could not verify pending compaction for ${sessionID}`, error)
+        // Do not risk queueing a duplicate: check again after half a timeout.
+        pendingAt.set(sessionID, Date.now() - Math.floor(PENDING_TIMEOUT_MS / 2))
+        return true
+      }
+
+      // The session is idle, no compaction ran and none is running: the event
+      // was lost or the request was dropped. Allow a fresh evaluation.
+      clearPending(sessionID)
+      resetExecution(sessionID)
+      lastStep.delete(sessionID)
+      scanned.delete(sessionID)
+      return false
     }
 
     async function loadModels() {
@@ -277,15 +365,10 @@ export default Plugin.define({
 
       try {
         if (pending.has(sessionID)) {
-          const startedAt = pendingAt.get(sessionID) ?? 0
-          if (Date.now() - startedAt < PENDING_TIMEOUT_MS) return
-          // The compaction event never arrived. The context may already be
-          // compacted, so the cached usage is no longer trustworthy.
-          clearPending(sessionID)
-          resetExecution(sessionID)
-          lastStep.delete(sessionID)
+          if (!(await pendingExpired(sessionID))) return
         }
         if (compacted.has(sessionID)) return
+        if ((failures.get(sessionID) ?? 0) >= MAX_COMPACT_FAILURES) return
 
         const entry = await loadLimit(sessionID)
         if (entry.tokens == null) return
@@ -299,7 +382,10 @@ export default Plugin.define({
         if (used < limit) return
 
         const previous = lastCompactAt.get(sessionID) ?? 0
-        if (Date.now() - previous < RETRIGGER_MS) return
+        const failureCount = failures.get(sessionID) ?? 0
+        // Back off after failures: 60s, 120s, 240s.
+        const retryDelay = RETRIGGER_MS * 2 ** Math.min(Math.max(failureCount - 1, 0), 3)
+        if (Date.now() - previous < retryDelay) return
 
         const requestedAt = Date.now()
         pending.add(sessionID)
@@ -309,10 +395,12 @@ export default Plugin.define({
         lastCompactAt.set(sessionID, requestedAt)
 
         try {
-          await ctx.session.compact({ sessionID })
+          // Queue behind anything already waiting so the compaction runs at the
+          // next step boundary in order.
+          await ctx.session.compact({ sessionID, delivery: "queue" })
         } catch (error) {
           clearPending(sessionID)
-          resetExecution(sessionID)
+          recordFailure(sessionID)
           logError(`compaction request failed for ${sessionID}`, error)
         }
       } finally {
@@ -331,12 +419,29 @@ export default Plugin.define({
 
         const page = unwrap(await ctx.session.list({ directory, limit: 50 }))
         const sessions = asArray<SessionSummary>(page, ["sessions", "items"])
+        const live = new Set<string>()
 
         for (const info of sessions) {
-          if (!info?.id || info.metadata?.[META_KEY] == null) continue
+          if (!info?.id) continue
+          live.add(info.id)
+          if (info.metadata?.[META_KEY] == null) continue
 
-          // A pending request is only polled to enforce its timeout.
+          // A pending or already handled request only needs its light-weight
+          // state check (timeout / retry backoff); no transcript reads.
           if (pending.has(info.id) || compacted.has(info.id)) {
+            await maybeCompact(info.id)
+            continue
+          }
+
+          // While the event stream is delivering events, step usage is kept up
+          // to date by `session.step.*`; only cached state is evaluated here.
+          if (eventsHealthy && lastStep.has(info.id)) {
+            await maybeCompact(info.id)
+            continue
+          }
+
+          const fingerprint = `${info.time?.updated ?? ""}:${info.time?.busy ?? ""}:${info.time?.idle ?? ""}:${info.revert?.messageID ?? ""}`
+          if (scanned.get(info.id) === fingerprint && lastStep.has(info.id)) {
             await maybeCompact(info.id)
             continue
           }
@@ -344,12 +449,27 @@ export default Plugin.define({
           try {
             const messages = unwrap<MessageInfo[]>(await ctx.session.context({ sessionID: info.id }))
             const step = usageFromMessages(messages, info.revert?.messageID)
+            scanned.set(info.id, fingerprint)
             if (!step) continue
             lastStep.set(info.id, step)
             await maybeCompact(info.id)
           } catch (error) {
             logError(`poll check failed for ${info.id}`, error)
           }
+        }
+
+        // Drop cached state for sessions that left this location's list.
+        const tracked = new Set<string>([
+          ...limits.keys(),
+          ...lastStep.keys(),
+          ...pending,
+          ...compacted,
+          ...failures.keys(),
+          ...lastCompactAt.keys(),
+          ...scanned.keys(),
+        ])
+        for (const sessionID of tracked) {
+          if (!live.has(sessionID) && !checking.has(sessionID)) pruneSession(sessionID)
         }
       } finally {
         polling = false
@@ -371,7 +491,10 @@ export default Plugin.define({
           return
         }
         case "session.execution.started": {
-          resetExecution(event.data.sessionID)
+          const sessionID: string = event.data.sessionID
+          resetExecution(sessionID)
+          // A new turn gets a fresh set of automatic retries.
+          failures.delete(sessionID)
           return
         }
         case "session.execution.succeeded":
@@ -384,23 +507,29 @@ export default Plugin.define({
           const sessionID: string = event.data.sessionID
           clearPending(sessionID)
           lastCompactAt.set(sessionID, Date.now())
+          failures.delete(sessionID)
           // Usage recorded before the compaction no longer describes the context.
           lastStep.delete(sessionID)
+          scanned.delete(sessionID)
           return
         }
         case "session.compaction.failed": {
           const sessionID: string = event.data.sessionID
           clearPending(sessionID)
-          lastCompactAt.set(sessionID, Date.now())
-          // Allow a retry once RETRIGGER_MS has passed.
-          resetExecution(sessionID)
+          // Retries back off and stop after MAX_COMPACT_FAILURES until the next
+          // turn starts or the limit changes.
+          recordFailure(sessionID)
+          scanned.delete(sessionID)
           return
         }
         case "session.metadata.updated": {
           const sessionID: string = event.data.sessionID
           limits.delete(sessionID)
+          failures.delete(sessionID)
           // The user may have just lowered the limit below current usage.
-          if (!compacted.has(sessionID)) await maybeCompact(sessionID, { fallback: true })
+          if (!compacted.has(sessionID) && !pending.has(sessionID)) {
+            await maybeCompact(sessionID, { fallback: true })
+          }
           return
         }
       }
@@ -410,7 +539,7 @@ export default Plugin.define({
       editor.add({
         name: "context-limit",
         description:
-          "设置当前会话的上下文上限（触发压缩的大小），例如 /context-limit 64k 或 /context-limit auto",
+          "设置当前会话的上下文上限（触发压缩的大小）/ Set this session's context limit, e.g. /context-limit 64k or /context-limit auto",
         execute: async ({ sessionID, prompt }: { sessionID: string; prompt?: { text?: string } }) => {
           const text = String(prompt?.text ?? "").trim()
 
@@ -461,11 +590,13 @@ export default Plugin.define({
 
           if (!text) {
             const entry = await loadLimit(sessionID, true)
-            const current = entry.tokens == null ? "auto（模型默认）" : formatTokens(entry.tokens)
-            const window = entry.window ? ` 模型窗口：${formatTokens(entry.window)}。` : ""
+            const current = entry.tokens == null ? "auto（模型默认 / model default）" : formatTokens(entry.tokens)
+            const window = entry.window
+              ? ` 模型窗口 / Model window: ${formatTokens(entry.window)}。`
+              : ""
             await ctx.session.synthetic({
               sessionID,
-              text: `当前上下文上限：${current}。${window}\n用法：/context-limit <tokens|auto>（例如 64000、64k、128k）。`,
+              text: `当前上下文上限 / Current context limit: ${current}。${window}\n用法 / Usage: /context-limit <tokens|auto>（例如 / e.g. 64000、64k、128k）。`,
             })
             return
           }
@@ -474,16 +605,17 @@ export default Plugin.define({
           if (value === undefined) {
             await ctx.session.synthetic({
               sessionID,
-              text: `无法解析 “${text}”。请使用 token 数（如 64000、64k、0.5m、6.4万）或 auto。`,
+              text: `无法解析 / Cannot parse “${text}”。请使用 token 数或 auto / Use a token count (e.g. 64000, 64k, 0.5m, 6.4万) or auto.`,
             })
             return
           }
 
           if (value === null) {
             await writeLimit(sessionID, undefined)
+            failures.delete(sessionID)
             await ctx.session.synthetic({
               sessionID,
-              text: "已清除上下文上限，恢复使用模型自带的压缩阈值。",
+              text: "已清除上下文上限，恢复使用模型自带的压缩阈值。 / Context limit cleared; using the model's default compaction threshold.",
             })
             return
           }
@@ -491,10 +623,14 @@ export default Plugin.define({
           const entry = await loadLimit(sessionID, true)
           const effective = clampLimit(value, entry.window)
           await writeLimit(sessionID, effective)
-          const clamped = effective !== value ? `（已从 ${formatTokens(value)} 截断）` : ""
+          failures.delete(sessionID)
+          const clamped =
+            effective !== value
+              ? `（已从 / clamped from ${formatTokens(value)}）`
+              : ""
           await ctx.session.synthetic({
             sessionID,
-            text: `上下文上限已设为 ${formatTokens(effective)} tokens${clamped}。之后每个步骤结束时，若上下文达到该大小就会请求压缩。`,
+            text: `上下文上限已设为 / Context limit set to ${formatTokens(effective)} tokens${clamped}。之后每个步骤结束时，若上下文达到该大小就会请求压缩 / Compaction is requested after a step once usage reaches this size.`,
           })
           await maybeCompact(sessionID, { fallback: true }).catch((error) =>
             logError(`limit check failed for ${sessionID}`, error),
@@ -535,16 +671,20 @@ export default Plugin.define({
             signal: controller.signal,
           })) {
             if (controller.signal.aborted) break
-            try {
-              await handleEvent(event)
-            } catch (error) {
+            eventsHealthy = true
+            // Dispatch without awaiting so one slow handler (for example a
+            // metadata-triggered fallback read) cannot delay later events such
+            // as `session.compaction.ended`. Per-session guards inside
+            // maybeCompact keep evaluations serialized.
+            void handleEvent(event).catch((error) => {
               logError(`event handler failed for ${event.type}`, error)
-            }
+            })
           }
         } catch (error) {
           if (!controller.signal.aborted) logError("event stream failed", error)
         }
 
+        eventsHealthy = false
         if (controller.signal.aborted) break
         await delay(EVENT_RETRY_MS)
       }

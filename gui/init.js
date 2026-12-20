@@ -87,6 +87,10 @@ module.exports = plugin.defineWindow((ctx) => {
   const changed = ctx.CreateSignal()
   /** sessionID -> bumped whenever that session's metadata changes */
   const metaRev = new Map()
+  /** sessionID -> last successfully read session info, so a refetch does not flash "/auto" */
+  const lastInfo = new Map()
+  /** sessionIDs with a compaction request currently being sent */
+  const compacting = new Set()
   /** bumped when the server connection comes back so cached reads refetch */
   let epoch = 0
   let pill
@@ -94,6 +98,25 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function sessionPath(sessionId) {
     return `/api/session/${Server.EncodeUri(sessionId)}`
+  }
+
+  /** Finds a session on any connected server, not only the window's active one. */
+  function resolveSession(sessionId) {
+    if (!sessionId) return null
+    let session = null
+    try {
+      session = Sessions.Get(sessionId)
+    } catch {
+      session = null
+    }
+    if (session) return session
+    try {
+      const match = Sessions.List({ server: "*" }).find((item) => item && item.id === sessionId)
+      if (!match) return null
+      return Sessions.Get(sessionId, match.serverId) || match
+    } catch {
+      return null
+    }
   }
 
   function serverOptions(session) {
@@ -161,6 +184,7 @@ module.exports = plugin.defineWindow((ctx) => {
       else metadata[META_KEY] = { tokens: effective }
 
       await request(session, "PATCH", path, { metadata })
+      lastInfo.delete(session.id)
       bumpMeta(session.id)
 
       if (effective == null) Toast.Success(I18n.T("toast.cleared"))
@@ -188,11 +212,18 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   async function compactNow(session) {
+    if (compacting.has(session.id)) return
+    compacting.add(session.id)
+    redraw()
     try {
-      await request(session, "POST", `${sessionPath(session.id)}/compact`, {})
+      // Queue behind pending input so the compaction runs in order at the next step boundary.
+      await request(session, "POST", `${sessionPath(session.id)}/compact`, { delivery: "queue" })
       Toast.Info(I18n.T("toast.compact"))
     } catch (error) {
       Toast.Error(I18n.T("toast.compactFailed"), String((error && error.message) || error))
+    } finally {
+      compacting.delete(session.id)
+      redraw()
     }
   }
 
@@ -201,24 +232,29 @@ module.exports = plugin.defineWindow((ctx) => {
     order: 20,
     show(props) {
       if (!props || !props.sessionId) return undefined
-      const session = Sessions.Get(props.sessionId)
+      const session = resolveSession(props.sessionId)
       if (!session) return undefined
 
       const resource = Server.Resource(sessionPath(session.id), metaVersion(session.id), serverOptions(session))
       const info = unwrapInfo(resource)
-      const limit = readLimit(info)
+      const confirmed = resource != null && resource.status === "ready" && info != null
+      if (confirmed) lastInfo.set(session.id, info)
+      const knownInfo = info != null && "metadata" in info ? info : lastInfo.get(session.id)
+      const known = knownInfo != null
+      const limit = readLimit(knownInfo)
       const window = modelWindow(session)
       const effective = limit == null ? undefined : clampLimit(limit, window)
       const used = usedTokens(session)
       const usedLabel = formatTokens(used)
       const prefix = I18n.T("pill.prefix")
       const autoWord = I18n.T("pill.autoWord")
+      const unknownWord = I18n.T("pill.unknown")
       const currentWord = I18n.T("pill.current")
 
-      const label =
-        effective == null
-          ? `${prefix} ${usedLabel}/${autoWord}`
-          : `${prefix} ${usedLabel}/${formatTokens(effective)}`
+      // Only show "/auto" when the server confirmed there is no custom limit;
+      // while the first read is loading or failed, say so instead of guessing.
+      const limitLabel = !known ? unknownWord : effective == null ? autoWord : formatTokens(effective)
+      const label = `${prefix} ${usedLabel}/${limitLabel}`
       const tone =
         effective == null
           ? undefined
@@ -227,6 +263,10 @@ module.exports = plugin.defineWindow((ctx) => {
             : used >= effective * 0.9
               ? "warning"
               : undefined
+      const title =
+        !known && resource && resource.error
+          ? `${I18n.T("pill.label")}: ${resource.error}`
+          : I18n.T("pill.label")
 
       const candidates = PRESETS.slice()
       if (window) candidates.push(Math.round(window * 0.5), Math.round(window * 0.75))
@@ -259,16 +299,19 @@ module.exports = plugin.defineWindow((ctx) => {
         detail: effective == null ? currentWord : undefined,
         run: () => void apply(session, null),
       })
+      const busy = compacting.has(session.id)
       rows.push({
         id: "compact",
-        label: I18n.T("pill.compactNow"),
-        run: () => void compactNow(session),
+        label: busy ? I18n.T("pill.compacting") : I18n.T("pill.compactNow"),
+        run: () => {
+          if (!compacting.has(session.id)) void compactNow(session)
+        },
       })
 
       return {
         label,
         tone,
-        title: I18n.T("pill.label"),
+        title,
         rows,
       }
     },
@@ -323,16 +366,22 @@ module.exports = plugin.defineWindow((ctx) => {
     redraw()
   })
 
-  Server.OnEvent("session.metadata.updated", { allServers: true }).Connect((event) => {
+  // `{ server: "*" }` (since contract 1.14) keeps working on older hosts than `allServers` (1.22).
+  Server.OnEvent("session.metadata.updated", { server: "*" }).Connect((event) => {
     const sessionId = event && event.data ? event.data.sessionID : undefined
     if (sessionId) {
       metaRev.set(sessionId, (metaRev.get(sessionId) || 0) + 1)
+      lastInfo.delete(sessionId)
       Server.Invalidate(sessionPath(sessionId))
     }
     redraw()
   })
 
-  Server.OnEvent("session.usage.updated", { allServers: true }).Connect(() => {
+  Server.OnEvent("session.usage.updated", { server: "*" }).Connect(() => {
+    redraw()
+  })
+
+  Models.Changed.Connect(() => {
     redraw()
   })
 
